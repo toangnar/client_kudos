@@ -1,562 +1,1341 @@
-import { useMemo, useState } from "react";
-import * as StellarSdk from "@stellar/stellar-sdk";
 import {
-  getAddress,
-  isConnected,
-  requestAccess,
-  setAllowed,
-  signTransaction,
-} from "@stellar/freighter-api";
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
+import "./App.css";
+import heroImage from "./assets/hero.png";
+import {
+  CLIENT_KUDOS_CONTRACT_ID,
+  CONTRACTS_CONFIGURED,
+  CONTRACT_EXPLORER_URL,
+  HORIZON_URL,
+  KUDOS_BADGE_CONTRACT_ID,
+  NETWORK_NAME,
+  TRANSACTION_EXPLORER_URL,
+} from "./contractConfig";
+import {
+  checkRpcHealth,
+  describeContractError,
+  getBadgeProfile,
+  getFreelancerStats,
+  getTotalKudos,
+  publishKudos,
+} from "./services/contract";
+import {
+  connectWallet,
+  getConnectedAddress,
+} from "./services/wallet";
 
-type TxStatus = "idle" | "pending" | "success" | "failed";
+type TransactionState =
+  | "idle"
+  | "pending"
+  | "success"
+  | "failed";
 
-type FreighterConnectionResponse =
-  | boolean
-  | {
-      isConnected?: boolean;
-      error?: string;
-    };
+type ActivityStatus =
+  | "pending"
+  | "success"
+  | "failed";
 
-type FreighterAddressResponse =
-  | string
-  | {
-      address?: string;
-      error?: string;
-    };
-
-type FreighterSignResponse =
-  | string
-  | {
-      signedTxXdr?: string;
-      signerAddress?: string;
-      error?: string;
-    };
-
-type KudosPackage = {
-  code: string;
-  name: string;
-  rating: number;
-  projectType: string;
-  publishingFee: number;
-  commentHash: string;
-  description: string;
+type ActivityItem = {
+  id: string;
+  title: string;
+  detail: string;
+  time: string;
+  status: ActivityStatus;
+  hash?: string;
 };
 
-const HORIZON_URL = "https://horizon-testnet.stellar.org";
-const EXPLORER_TX_URL = "https://stellar.expert/explorer/testnet/tx/";
+type FreelancerStatsView = {
+  totalKudos: number;
+  averageRating: string;
+  verifiedKudos: number;
+};
 
-const server = new StellarSdk.Horizon.Server(HORIZON_URL);
+type BadgeProfileView = {
+  level: string;
+  totalKudos: number;
+  averageRating: string;
+};
 
-const kudosPackages: KudosPackage[] = [
-  {
-    code: "DLVR",
-    name: "5-star Delivery Kudos",
-    rating: 5,
-    projectType: "Website delivery",
-    publishingFee: 1,
-    commentHash: "0x7b5c...delivery",
-    description:
-      "A public kudos record for freelancers who delivered a project on time, met the client brief, and earned a strong client rating.",
-  },
-  {
-    code: "TECH",
-    name: "Technical Excellence Kudos",
-    rating: 5,
-    projectType: "Engineering work",
-    publishingFee: 1.5,
-    commentHash: "0x92fa...technical",
-    description:
-      "A kudos record for high-quality technical work, clean implementation, and strong engineering communication.",
-  },
-  {
-    code: "LONG",
-    name: "Long-term Collaboration Kudos",
-    rating: 4,
-    projectType: "Retainer project",
-    publishingFee: 2,
-    commentHash: "0x4dc1...collab",
-    description:
-      "A reputation record for freelancers who built trust through consistent long-term collaboration with a client.",
-  },
-];
+type HorizonBalance = {
+  asset_type?: string;
+  balance?: string;
+};
 
-function shortAddress(address: string) {
-  if (!address) return "";
-  return `${address.slice(0, 6)}...${address.slice(-6)}`;
+type HorizonAccountResponse = {
+  balances?: HorizonBalance[];
+};
+
+function shortenAddress(
+  value: string,
+  startLength = 7,
+  endLength = 5,
+): string {
+  if (!value) {
+    return "Not connected";
+  }
+
+  if (value.length <= startLength + endLength + 3) {
+    return value;
+  }
+
+  return `${value.slice(0, startLength)}...${value.slice(-endLength)}`;
 }
 
-function readConnectionStatus(result: FreighterConnectionResponse) {
-  if (typeof result === "boolean") return result;
-  return Boolean(result.isConnected);
-}
-
-function readAddress(result: FreighterAddressResponse) {
-  if (typeof result === "string") return result;
-  return result.address ?? "";
-}
-
-function readSignedXdr(result: FreighterSignResponse) {
-  if (typeof result === "string") return result;
-  return result.signedTxXdr ?? "";
-}
-
-function App() {
-  const [publicKey, setPublicKey] = useState("");
-  const [balance, setBalance] = useState("0.00");
-  const [selectedKudos, setSelectedKudos] = useState(kudosPackages[0].code);
-  const [freelancerAddress, setFreelancerAddress] = useState("");
-  const [amount, setAmount] = useState(kudosPackages[0].publishingFee.toString());
-  const [memo, setMemo] = useState("client_kudos");
-  const [txStatus, setTxStatus] = useState<TxStatus>("idle");
-  const [txHash, setTxHash] = useState("");
-  const [message, setMessage] = useState(
-    "Connect your Freighter wallet to publish client kudos on Stellar Testnet."
+function isRecord(
+  value: unknown,
+): value is Record<string, unknown> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value)
   );
-  const [activity, setActivity] = useState<string[]>([
-    "client_kudos loaded on Stellar Testnet.",
-  ]);
+}
 
-  const activeKudos = useMemo(() => {
-    return (
-      kudosPackages.find((kudos) => kudos.code === selectedKudos) ??
-      kudosPackages[0]
+function toNumber(
+  value: unknown,
+  fallback = 0,
+): number {
+  if (typeof value === "number") {
+    return Number.isFinite(value)
+      ? value
+      : fallback;
+  }
+
+  if (typeof value === "bigint") {
+    return Number(value);
+  }
+
+  if (
+    typeof value === "string" &&
+    value.trim() !== ""
+  ) {
+    const parsed = Number(value);
+    return Number.isFinite(parsed)
+      ? parsed
+      : fallback;
+  }
+
+  return fallback;
+}
+
+function toReadableText(
+  value: unknown,
+  fallback: string,
+): string {
+  if (
+    typeof value === "string" &&
+    value.trim() !== ""
+  ) {
+    return value;
+  }
+
+  if (
+    typeof value === "number" ||
+    typeof value === "bigint"
+  ) {
+    return String(value);
+  }
+
+  if (isRecord(value)) {
+    const entries = Object.keys(value);
+
+    if (entries.length === 1) {
+      return entries[0];
+    }
+  }
+
+  return fallback;
+}
+
+function parseFreelancerStats(
+  value: unknown,
+): FreelancerStatsView {
+  if (!isRecord(value)) {
+    return {
+      totalKudos: 0,
+      averageRating: "0.00",
+      verifiedKudos: 0,
+    };
+  }
+
+  const averageRatingX100 = toNumber(
+    value.average_rating_x100,
+  );
+
+  return {
+    totalKudos: toNumber(value.total_kudos),
+    averageRating: (
+      averageRatingX100 / 100
+    ).toFixed(2),
+    verifiedKudos: toNumber(
+      value.verified_kudos,
+    ),
+  };
+}
+
+function parseBadgeProfile(
+  value: unknown,
+): BadgeProfileView {
+  if (!isRecord(value)) {
+    return {
+      level: "New",
+      totalKudos: 0,
+      averageRating: "0.00",
+    };
+  }
+
+  const averageRatingX100 = toNumber(
+    value.average_rating_x100,
+  );
+
+  return {
+    level: toReadableText(
+      value.level,
+      "New",
+    ),
+    totalKudos: toNumber(value.total_kudos),
+    averageRating: (
+      averageRatingX100 / 100
+    ).toFixed(2),
+  };
+}
+
+function createActivityId(): string {
+  return `${Date.now()}-${Math.random()
+    .toString(16)
+    .slice(2)}`;
+}
+
+function getCurrentTime(): string {
+  return new Intl.DateTimeFormat("en", {
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(new Date());
+}
+
+async function fetchXlmBalance(
+  address: string,
+): Promise<string> {
+  const response = await fetch(
+    `${HORIZON_URL}/accounts/${address}`,
+  );
+
+  if (!response.ok) {
+    throw new Error(
+      "Unable to load the wallet balance from Horizon.",
     );
-  }, [selectedKudos]);
-
-  const txLink = txHash ? `${EXPLORER_TX_URL}${txHash}` : "";
-
-  function addActivity(item: string) {
-    setActivity((current) => [item, ...current].slice(0, 7));
   }
 
-  function selectKudos(kudos: KudosPackage) {
-    setSelectedKudos(kudos.code);
-    setAmount(kudos.publishingFee.toString());
-    setMemo(`kudos_${kudos.code}`.slice(0, 28));
-    addActivity(`Selected kudos package: ${kudos.code}.`);
+  const account =
+    (await response.json()) as HorizonAccountResponse;
+
+  const nativeBalance = account.balances?.find(
+    (balance) =>
+      balance.asset_type === "native",
+  );
+
+  if (!nativeBalance?.balance) {
+    return "0.00";
   }
 
-  async function getWalletAddressWithFallback() {
-    console.log("Connect button clicked.");
+  return Number(
+    nativeBalance.balance,
+  ).toFixed(2);
+}
 
-    try {
-      const requestResult = (await requestAccess()) as FreighterAddressResponse;
-      const requestedAddress = readAddress(requestResult);
+export default function App() {
+  const [walletAddress, setWalletAddress] =
+    useState("");
 
-      if (requestedAddress) {
-        console.log("Address from requestAccess:", requestedAddress);
-        return requestedAddress;
+  const [walletBalance, setWalletBalance] =
+    useState("0.00");
+
+  const [walletBusy, setWalletBusy] =
+    useState(false);
+
+  const [rpcHealthy, setRpcHealthy] =
+    useState<boolean | null>(null);
+
+  const [totalKudos, setTotalKudos] =
+    useState(0);
+
+  const [freelancerAddress, setFreelancerAddress] =
+    useState("");
+
+  const [rating, setRating] =
+    useState(5);
+
+  const [projectReference, setProjectReference] =
+    useState("");
+
+  const [feedback, setFeedback] =
+    useState("");
+
+  const [lookupAddress, setLookupAddress] =
+    useState("");
+
+  const [freelancerStats, setFreelancerStats] =
+    useState<FreelancerStatsView | null>(null);
+
+  const [badgeProfile, setBadgeProfile] =
+    useState<BadgeProfileView | null>(null);
+
+  const [lookupBusy, setLookupBusy] =
+    useState(false);
+
+  const [transactionState, setTransactionState] =
+    useState<TransactionState>("idle");
+
+  const [transactionHash, setTransactionHash] =
+    useState("");
+
+  const [transactionMessage, setTransactionMessage] =
+    useState(
+      "Connect Freighter and publish a kudos record to begin.",
+    );
+
+  const [errorMessage, setErrorMessage] =
+    useState("");
+
+  const [activities, setActivities] =
+    useState<ActivityItem[]>([]);
+
+  const walletLabel = useMemo(
+    () => shortenAddress(walletAddress),
+    [walletAddress],
+  );
+
+  const refreshBalance = useCallback(
+    async (address: string) => {
+      try {
+        const balance =
+          await fetchXlmBalance(address);
+
+        setWalletBalance(balance);
+      } catch {
+        setWalletBalance("Unavailable");
       }
-    } catch (error) {
-      console.warn("requestAccess failed, trying setAllowed + getAddress.", error);
-    }
+    },
+    [],
+  );
 
-    await setAllowed();
-
-    const addressResult = (await getAddress()) as FreighterAddressResponse;
-    const walletAddress = readAddress(addressResult);
-
-    if (walletAddress) {
-      console.log("Address from getAddress:", walletAddress);
-      return walletAddress;
-    }
-
-    return "";
-  }
-
-  async function connectWallet() {
-    try {
-      setTxHash("");
-      setTxStatus("idle");
-      setMessage("Opening Freighter connection request...");
-      addActivity("Connect button clicked. Waiting for Freighter.");
+  const refreshTotalKudos = useCallback(
+    async (address: string) => {
+      if (!CONTRACTS_CONFIGURED) {
+        setTotalKudos(0);
+        return;
+      }
 
       try {
-        const connectedResult = (await isConnected()) as FreighterConnectionResponse;
-        const hasFreighter = readConnectionStatus(connectedResult);
+        const total =
+          await getTotalKudos(address);
 
-        if (!hasFreighter) {
-          addActivity("Freighter extension may not be detected yet.");
-        }
+        setTotalKudos(toNumber(total));
       } catch {
-        addActivity("Freighter connection check skipped.");
+        setTotalKudos(0);
       }
+    },
+    [],
+  );
 
-      const walletAddress = await getWalletAddressWithFallback();
+  const refreshRuntime = useCallback(
+    async () => {
+      const healthy =
+        await checkRpcHealth();
 
-      if (!walletAddress) {
-        setTxStatus("failed");
-        setMessage(
-          "Could not read wallet address. Unlock Freighter, switch to Testnet, then click Connect again."
-        );
-        addActivity("Wallet connection failed: address unavailable.");
-        return;
-      }
+      setRpcHealthy(healthy);
+    },
+    [],
+  );
 
-      setPublicKey(walletAddress);
-      setMessage("Wallet connected successfully.");
-      addActivity(`Connected client wallet ${shortAddress(walletAddress)}.`);
-      await fetchBalance(walletAddress);
-    } catch (error) {
-      console.error("Wallet connection failed:", error);
-      setTxStatus("failed");
-      setMessage(
-        "Wallet connection failed or was rejected. Unlock Freighter, allow this local app, switch to Testnet, then try again."
-      );
-      addActivity("Wallet connection failed or was rejected.");
-    }
-  }
+  useEffect(() => {
+    void refreshRuntime();
 
-  function disconnectWallet() {
-    setPublicKey("");
-    setBalance("0.00");
-    setTxStatus("idle");
-    setTxHash("");
-    setMessage("Wallet disconnected from the app UI.");
-    addActivity("Wallet disconnected from the app UI.");
-  }
+    void getConnectedAddress()
+      .then((address) => {
+        setWalletAddress(address);
+        setLookupAddress(address);
 
-  async function fetchBalance(address = publicKey) {
-    try {
-      if (!address) {
-        setMessage("Connect wallet first before refreshing balance.");
-        return;
-      }
-
-      const account = await server.loadAccount(address);
-      const nativeBalance = account.balances.find(
-        (item) => item.asset_type === "native"
-      );
-
-      const readableBalance = nativeBalance
-        ? Number(nativeBalance.balance).toFixed(2)
-        : "0.00";
-
-      setBalance(readableBalance);
-      setMessage("Balance refreshed from Stellar Testnet.");
-      addActivity(`Balance refreshed: ${readableBalance} XLM.`);
-    } catch (error) {
-      console.error(error);
-      setTxStatus("failed");
-      setMessage(
-        "Could not fetch balance. Make sure your Freighter account is funded on Stellar Testnet."
-      );
-      addActivity("Balance fetch failed.");
-    }
-  }
-
-  async function publishKudos() {
-    try {
-      setTxHash("");
-      setTxStatus("pending");
-      setMessage("Preparing client kudos transaction...");
-
-      if (!publicKey) {
-        setTxStatus("failed");
-        setMessage("Please connect your Freighter wallet first.");
-        addActivity("Kudos publishing failed: wallet not connected.");
-        return;
-      }
-
-      if (!freelancerAddress || !freelancerAddress.startsWith("G")) {
-        setTxStatus("failed");
-        setMessage(
-          "Please enter a valid Stellar Testnet freelancer address starting with G."
-        );
-        addActivity("Kudos publishing failed: invalid freelancer address.");
-        return;
-      }
-
-      const numericAmount = Number(amount);
-
-      if (!numericAmount || numericAmount <= 0) {
-        setTxStatus("failed");
-        setMessage("Please enter a valid XLM amount greater than 0.");
-        addActivity("Kudos publishing failed: invalid amount.");
-        return;
-      }
-
-      if (numericAmount > Number(balance)) {
-        setTxStatus("failed");
-        setMessage("Insufficient XLM balance for this kudos publishing fee.");
-        addActivity("Kudos publishing failed: insufficient balance.");
-        return;
-      }
-
-      setMessage("Loading client account from Stellar Testnet...");
-      const sourceAccount = await server.loadAccount(publicKey);
-
-      const safeMemo = memo.trim()
-        ? memo.trim().replace(/\s+/g, "_").slice(0, 28)
-        : "client_kudos";
-
-      const transaction = new StellarSdk.TransactionBuilder(sourceAccount, {
-        fee: StellarSdk.BASE_FEE,
-        networkPassphrase: StellarSdk.Networks.TESTNET,
+        void refreshBalance(address);
+        void refreshTotalKudos(address);
       })
-        .addOperation(
-          StellarSdk.Operation.payment({
-            destination: freelancerAddress,
-            asset: StellarSdk.Asset.native(),
-            amount: numericAmount.toString(),
-          })
-        )
-        .addMemo(StellarSdk.Memo.text(safeMemo))
-        .setTimeout(180)
-        .build();
+      .catch(() => {
+        // A disconnected wallet is a normal initial state.
+      });
+  }, [
+    refreshBalance,
+    refreshRuntime,
+    refreshTotalKudos,
+  ]);
 
-      setMessage("Please approve the kudos transaction in Freighter...");
+  function addActivity(
+    item: Omit<ActivityItem, "id" | "time">,
+  ): void {
+    setActivities((current) => [
+      {
+        ...item,
+        id: createActivityId(),
+        time: getCurrentTime(),
+      },
+      ...current,
+    ].slice(0, 6));
+  }
 
-      const signedResult = (await signTransaction(transaction.toXDR(), {
-        networkPassphrase: StellarSdk.Networks.TESTNET,
-      })) as FreighterSignResponse;
+  async function handleConnectWallet(): Promise<void> {
+    setWalletBusy(true);
+    setErrorMessage("");
 
-      const signedXdr = readSignedXdr(signedResult);
+    try {
+      const address = await connectWallet();
 
-      if (!signedXdr) {
-        setTxStatus("failed");
-        setMessage("Freighter did not return a signed transaction.");
-        addActivity("Kudos publishing failed: missing signed transaction XDR.");
-        return;
-      }
+      setWalletAddress(address);
+      setLookupAddress(address);
 
-      const signedTransaction = StellarSdk.TransactionBuilder.fromXDR(
-        signedXdr,
-        StellarSdk.Networks.TESTNET
-      );
+      await Promise.all([
+        refreshBalance(address),
+        refreshTotalKudos(address),
+        refreshRuntime(),
+      ]);
 
-      setMessage("Submitting client kudos to Stellar Testnet...");
-      addActivity("Client kudos transaction signed by Freighter.");
-
-      const submittedTx = await server.submitTransaction(signedTransaction);
-
-      setTxHash(submittedTx.hash);
-      setTxStatus("success");
-      setMessage(
-        "Client kudos published successfully. Transaction hash is visible below."
-      );
-      addActivity(
-        `Success: ${numericAmount} XLM sent for ${activeKudos.code} kudos.`
-      );
-
-      await fetchBalance(publicKey);
+      addActivity({
+        title: "Wallet connected",
+        detail: shortenAddress(address),
+        status: "success",
+      });
     } catch (error) {
-      console.error(error);
-      setTxStatus("failed");
-      setMessage(
-        "Transaction failed or was rejected. Check Freighter Testnet mode, balance, freelancer address, and amount."
+      const message =
+        describeContractError(error);
+
+      setErrorMessage(message);
+
+      addActivity({
+        title: "Wallet connection failed",
+        detail: message,
+        status: "failed",
+      });
+    } finally {
+      setWalletBusy(false);
+    }
+  }
+
+  function handleDisconnectWallet(): void {
+    setWalletAddress("");
+    setWalletBalance("0.00");
+    setFreelancerStats(null);
+    setBadgeProfile(null);
+    setTransactionState("idle");
+    setTransactionHash("");
+    setTransactionMessage(
+      "Connect Freighter and publish a kudos record to begin.",
+    );
+    setErrorMessage("");
+
+    addActivity({
+      title: "Wallet disconnected",
+      detail: "Local session cleared.",
+      status: "success",
+    });
+  }
+
+  async function handlePublishKudos(
+    event: React.FormEvent<HTMLFormElement>,
+  ): Promise<void> {
+    event.preventDefault();
+
+    if (!walletAddress) {
+      setErrorMessage(
+        "Connect Freighter before publishing kudos.",
       );
-      addActivity("Client kudos publishing failed or was rejected.");
+      return;
+    }
+
+    if (!CONTRACTS_CONFIGURED) {
+      setErrorMessage(
+        "The Testnet contract IDs have not been configured yet.",
+      );
+      return;
+    }
+
+    setTransactionState("pending");
+    setTransactionHash("");
+    setTransactionMessage(
+      "Preparing the Soroban transaction and waiting for Freighter approval.",
+    );
+    setErrorMessage("");
+
+    addActivity({
+      title: "Publishing kudos",
+      detail: `Rating ${rating}/5 for ${shortenAddress(
+        freelancerAddress,
+      )}`,
+      status: "pending",
+    });
+
+    try {
+      const result = await publishKudos({
+        sourceAddress: walletAddress,
+        freelancerAddress:
+          freelancerAddress.trim(),
+        rating,
+        projectReference:
+          projectReference.trim(),
+        feedback: feedback.trim(),
+      });
+
+      setTransactionState("success");
+      setTransactionHash(result.hash);
+      setTransactionMessage(
+        "Kudos was stored on Stellar Testnet and the reputation badge was updated.",
+      );
+
+      addActivity({
+        title: "Kudos published",
+        detail: `${projectReference.trim()} · ${rating}/5`,
+        status: "success",
+        hash: result.hash,
+      });
+
+      setProjectReference("");
+      setFeedback("");
+
+      await Promise.all([
+        refreshBalance(walletAddress),
+        refreshTotalKudos(walletAddress),
+      ]);
+    } catch (error) {
+      const message =
+        describeContractError(error);
+
+      setTransactionState("failed");
+      setTransactionMessage(
+        "The contract transaction was not completed.",
+      );
+      setErrorMessage(message);
+
+      addActivity({
+        title: "Kudos transaction failed",
+        detail: message,
+        status: "failed",
+      });
+    }
+  }
+
+  async function handleLookup(): Promise<void> {
+    if (!walletAddress) {
+      setErrorMessage(
+        "Connect Freighter before reading contract data.",
+      );
+      return;
+    }
+
+    const address =
+      lookupAddress.trim() ||
+      freelancerAddress.trim();
+
+    if (!address.startsWith("G")) {
+      setErrorMessage(
+        "Enter a valid Stellar public address beginning with G.",
+      );
+      return;
+    }
+
+    if (!CONTRACTS_CONFIGURED) {
+      setErrorMessage(
+        "The Testnet contract IDs have not been configured yet.",
+      );
+      return;
+    }
+
+    setLookupBusy(true);
+    setErrorMessage("");
+
+    try {
+      const [
+        rawStats,
+        rawBadgeProfile,
+      ] = await Promise.all([
+        getFreelancerStats(
+          walletAddress,
+          address,
+        ),
+        getBadgeProfile(
+          walletAddress,
+          address,
+        ),
+      ]);
+
+      setFreelancerStats(
+        parseFreelancerStats(rawStats),
+      );
+
+      setBadgeProfile(
+        parseBadgeProfile(rawBadgeProfile),
+      );
+
+      addActivity({
+        title: "Reputation loaded",
+        detail: shortenAddress(address),
+        status: "success",
+      });
+    } catch (error) {
+      const message =
+        describeContractError(error);
+
+      setErrorMessage(message);
+
+      addActivity({
+        title: "Reputation lookup failed",
+        detail: message,
+        status: "failed",
+      });
+    } finally {
+      setLookupBusy(false);
     }
   }
 
   return (
-    <main className="app">
-      <nav className="topbar">
-        <div>
-          <p className="eyebrow">Stellar Level 1 dApp</p>
-          <h1>client_kudos</h1>
-        </div>
+    <div className="app-shell">
+      <header className="topbar">
+        <a className="brand" href="#top">
+          <span className="brand-mark">
+            CK
+          </span>
+
+          <span>
+            <strong>Client Kudos</strong>
+            <small>Stellar reputation protocol</small>
+          </span>
+        </a>
+
+        <nav className="topbar-nav">
+          <a href="#publish">
+            Publish
+          </a>
+
+          <a href="#reputation">
+            Reputation
+          </a>
+
+          <a href="#runtime">
+            Runtime
+          </a>
+        </nav>
 
         <div className="wallet-actions">
-          {publicKey ? (
+          {walletAddress ? (
             <>
-              <button className="ghost-button" onClick={() => fetchBalance()}>
-                Refresh Balance
-              </button>
-              <button className="danger-button" onClick={disconnectWallet}>
+              <div className="wallet-pill">
+                <span className="status-dot online" />
+
+                <span>
+                  <strong>{walletLabel}</strong>
+                  <small>
+                    {walletBalance} XLM
+                  </small>
+                </span>
+              </div>
+
+              <button
+                className="button button-ghost"
+                type="button"
+                onClick={handleDisconnectWallet}
+              >
                 Disconnect
               </button>
             </>
           ) : (
-            <button className="primary-button" onClick={connectWallet}>
-              Connect Freighter
+            <button
+              className="button button-primary"
+              type="button"
+              disabled={walletBusy}
+              onClick={() => {
+                void handleConnectWallet();
+              }}
+            >
+              {walletBusy
+                ? "Connecting..."
+                : "Connect Freighter"}
             </button>
           )}
         </div>
-      </nav>
+      </header>
 
-      <section className="hero">
-        <div className="hero-copy">
-          <p className="eyebrow">Portable freelance reputation on Stellar</p>
-          <h2>Publish client kudos with a signed testnet payment.</h2>
-          <p>
-            This Level 1 version proves the core Stellar flow: Freighter wallet
-            connection, XLM balance display, payment signing, transaction status,
-            and a verifiable Stellar Expert transaction link.
-          </p>
-        </div>
+      <main id="top">
+        <section className="hero-section">
+          <div className="hero-copy">
+            <span className="eyebrow">
+              Built on Stellar Testnet
+            </span>
 
-        <div className="hero-card">
-          <span>Network</span>
-          <strong>Stellar Testnet</strong>
-          <small>Public reputation record demo</small>
-        </div>
-      </section>
+            <h1>
+              Portable work reputation,
+              <span> proven on-chain.</span>
+            </h1>
 
-      <section className="stats-grid">
-        <div className="stat-card">
-          <span>Selected Kudos</span>
-          <strong>{activeKudos.code}</strong>
-        </div>
-        <div className="stat-card">
-          <span>Rating</span>
-          <strong>{activeKudos.rating}/5 stars</strong>
-        </div>
-        <div className="stat-card">
-          <span>Project Type</span>
-          <strong>{activeKudos.projectType}</strong>
-        </div>
-        <div className="stat-card">
-          <span>Publishing Fee</span>
-          <strong>{activeKudos.publishingFee} XLM</strong>
-        </div>
-      </section>
+            <p>
+              Clients publish verifiable kudos for
+              freelancers. Every record updates an
+              independent reputation badge through a
+              real Soroban cross-contract call.
+            </p>
 
-      <section className="grid">
-        <div className="panel wallet-panel">
-          <div className="panel-header">
-            <p className="eyebrow">Client Wallet</p>
-            <h3>Connected Account</h3>
-          </div>
-
-          {publicKey ? (
-            <>
-              <div className="address-box">{publicKey}</div>
-              <div className="metric-row">
-                <div>
-                  <span>XLM Balance</span>
-                  <strong>{balance}</strong>
-                </div>
-                <div>
-                  <span>Status</span>
-                  <strong>Connected</strong>
-                </div>
-              </div>
-            </>
-          ) : (
-            <div className="empty-state">
-              Connect Freighter to show your client wallet address and XLM balance.
-            </div>
-          )}
-        </div>
-
-        <div className="panel kudos-panel">
-          <div className="panel-header">
-            <p className="eyebrow">Kudos Registry</p>
-            <h3>Choose Kudos Type</h3>
-          </div>
-
-          <div className="kudos-list">
-            {kudosPackages.map((kudos) => (
-              <button
-                key={kudos.code}
-                className={
-                  kudos.code === selectedKudos
-                    ? "kudos-button active"
-                    : "kudos-button"
-                }
-                onClick={() => selectKudos(kudos)}
+            <div className="hero-actions">
+              <a
+                className="button button-primary button-large"
+                href="#publish"
               >
-                <strong>
-                  {kudos.code} · {kudos.name}
-                </strong>
-                <span>
-                  {kudos.rating}/5 stars · {kudos.projectType}
-                </span>
-                <small>
-                  Hash: {kudos.commentHash} · fee {kudos.publishingFee} XLM
-                </small>
-              </button>
-            ))}
-          </div>
+                Publish kudos
+              </a>
 
-          <div className="kudos-detail">
-            <span>{activeKudos.description}</span>
-          </div>
-        </div>
-
-        <div className="panel payment-panel">
-          <div className="panel-header">
-            <p className="eyebrow">Kudos Publishing</p>
-            <h3>Send Testnet XLM</h3>
-          </div>
-
-          <label>
-            Freelancer Address
-            <input
-              value={freelancerAddress}
-              onChange={(event) => setFreelancerAddress(event.target.value)}
-              placeholder="Paste funded Testnet freelancer G... address"
-            />
-          </label>
-
-          <label>
-            Publishing Fee in XLM
-            <input
-              value={amount}
-              onChange={(event) => setAmount(event.target.value)}
-              placeholder="1"
-              type="number"
-              min="0"
-              step="0.1"
-            />
-          </label>
-
-          <label>
-            Memo
-            <input
-              value={memo}
-              onChange={(event) => setMemo(event.target.value)}
-              maxLength={28}
-              placeholder="client_kudos"
-            />
-          </label>
-
-          <button
-            className="primary-button full-width"
-            onClick={publishKudos}
-            disabled={txStatus === "pending"}
-          >
-            {txStatus === "pending" ? "Publishing..." : "Publish Client Kudos"}
-          </button>
-
-          <p className="hint">
-            The freelancer account must already exist and be funded on Stellar Testnet.
-          </p>
-        </div>
-
-        <div className="panel status-panel">
-          <div className="panel-header">
-            <p className="eyebrow">Transaction Monitor</p>
-            <h3>Status</h3>
-          </div>
-
-          <div className={`status-card ${txStatus}`}>
-            <span>{txStatus.toUpperCase()}</span>
-            <p>{message}</p>
-          </div>
-
-          {txHash && (
-            <div className="tx-box">
-              <span>Transaction Hash</span>
-              <code>{txHash}</code>
-              <a href={txLink} target="_blank" rel="noreferrer">
-                View on Stellar Expert
+              <a
+                className="button button-secondary button-large"
+                href="#reputation"
+              >
+                Check reputation
               </a>
             </div>
-          )}
 
-          <div className="activity-feed">
-            <h4>Kudos Activity Feed</h4>
-            {activity.map((item, index) => (
-              <p key={`${item}-${index}`}>{item}</p>
-            ))}
+            <div className="hero-proof">
+              <span>
+                <strong>2</strong>
+                Soroban contracts
+              </span>
+
+              <span>
+                <strong>13</strong>
+                contract tests
+              </span>
+
+              <span>
+                <strong>Live</strong>
+                wallet signing
+              </span>
+            </div>
           </div>
+
+          <div className="hero-visual">
+            <img
+              src={heroImage}
+              alt="Client Kudos reputation dashboard"
+            />
+
+            <div className="floating-card floating-rating">
+              <small>Average rating</small>
+              <strong>
+                4.9
+                <span>/5</span>
+              </strong>
+              <div className="stars">
+                ★★★★★
+              </div>
+            </div>
+
+            <div className="floating-card floating-badge">
+              <span className="badge-icon">
+                ✦
+              </span>
+
+              <span>
+                <small>Reputation badge</small>
+                <strong>Top Rated</strong>
+              </span>
+            </div>
+          </div>
+        </section>
+
+        <section className="metrics-grid">
+          <article className="metric-card">
+            <span className="metric-icon">
+              ✦
+            </span>
+
+            <div>
+              <small>Total kudos</small>
+              <strong>{totalKudos}</strong>
+              <p>Stored by the registry contract</p>
+            </div>
+          </article>
+
+          <article className="metric-card">
+            <span className="metric-icon">
+              ◎
+            </span>
+
+            <div>
+              <small>Network</small>
+              <strong>{NETWORK_NAME}</strong>
+              <p>Fast and low-cost settlement</p>
+            </div>
+          </article>
+
+          <article className="metric-card">
+            <span className="metric-icon">
+              ⇄
+            </span>
+
+            <div>
+              <small>Architecture</small>
+              <strong>Cross-contract</strong>
+              <p>Registry calls reputation badge</p>
+            </div>
+          </article>
+
+          <article className="metric-card">
+            <span
+              className={`metric-icon ${
+                rpcHealthy
+                  ? "metric-success"
+                  : ""
+              }`}
+            >
+              ●
+            </span>
+
+            <div>
+              <small>Soroban RPC</small>
+              <strong>
+                {rpcHealthy === null
+                  ? "Checking"
+                  : rpcHealthy
+                    ? "Healthy"
+                    : "Unavailable"}
+              </strong>
+              <p>Runtime connection status</p>
+            </div>
+          </article>
+        </section>
+
+        {errorMessage && (
+          <section
+            className="alert alert-error"
+            role="alert"
+          >
+            <span>!</span>
+
+            <div>
+              <strong>Action required</strong>
+              <p>{errorMessage}</p>
+            </div>
+
+            <button
+              type="button"
+              aria-label="Dismiss error"
+              onClick={() => {
+                setErrorMessage("");
+              }}
+            >
+              ×
+            </button>
+          </section>
+        )}
+
+        <section
+          id="publish"
+          className="workspace-grid"
+        >
+          <article className="panel publish-panel">
+            <div className="panel-heading">
+              <div>
+                <span className="eyebrow">
+                  Contract action
+                </span>
+
+                <h2>Publish client kudos</h2>
+
+                <p>
+                  Submit a permanent work reference and
+                  update the freelancer badge in one
+                  transaction.
+                </p>
+              </div>
+
+              <span className="step-chip">
+                Write
+              </span>
+            </div>
+
+            <form
+              className="kudos-form"
+              onSubmit={(event) => {
+                void handlePublishKudos(event);
+              }}
+            >
+              <label>
+                Freelancer wallet
+                <input
+                  type="text"
+                  value={freelancerAddress}
+                  onChange={(event) => {
+                    setFreelancerAddress(
+                      event.target.value,
+                    );
+                  }}
+                  placeholder="G..."
+                  autoComplete="off"
+                  required
+                />
+              </label>
+
+              <div className="form-row">
+                <label>
+                  Rating
+                  <select
+                    value={rating}
+                    onChange={(event) => {
+                      setRating(
+                        Number(event.target.value),
+                      );
+                    }}
+                  >
+                    <option value={5}>
+                      5 — Excellent
+                    </option>
+                    <option value={4}>
+                      4 — Very good
+                    </option>
+                    <option value={3}>
+                      3 — Good
+                    </option>
+                    <option value={2}>
+                      2 — Fair
+                    </option>
+                    <option value={1}>
+                      1 — Needs improvement
+                    </option>
+                  </select>
+                </label>
+
+                <label>
+                  Project reference
+                  <input
+                    type="text"
+                    value={projectReference}
+                    onChange={(event) => {
+                      setProjectReference(
+                        event.target.value,
+                      );
+                    }}
+                    placeholder="stellar-dashboard-v1"
+                    maxLength={128}
+                    required
+                  />
+                </label>
+              </div>
+
+              <label>
+                Public feedback
+                <textarea
+                  value={feedback}
+                  onChange={(event) => {
+                    setFeedback(
+                      event.target.value,
+                    );
+                  }}
+                  placeholder="Describe the quality of delivery, collaboration, and outcome."
+                  maxLength={500}
+                  rows={5}
+                  required
+                />
+
+                <span className="field-counter">
+                  {feedback.length}/500
+                </span>
+              </label>
+
+              <div className="form-note">
+                <span>i</span>
+
+                <p>
+                  Freighter will ask you to approve a
+                  Soroban transaction on Stellar
+                  Testnet.
+                </p>
+              </div>
+
+              <button
+                className="button button-primary button-full"
+                type="submit"
+                disabled={
+                  transactionState === "pending" ||
+                  !walletAddress ||
+                  !CONTRACTS_CONFIGURED
+                }
+              >
+                {transactionState === "pending"
+                  ? "Waiting for transaction..."
+                  : !walletAddress
+                    ? "Connect wallet to continue"
+                    : !CONTRACTS_CONFIGURED
+                      ? "Awaiting Testnet deployment"
+                      : "Publish kudos on Stellar"}
+              </button>
+            </form>
+          </article>
+
+          <aside className="side-stack">
+            <article
+              className={`panel transaction-panel transaction-${transactionState}`}
+            >
+              <div className="panel-heading compact">
+                <div>
+                  <span className="eyebrow">
+                    Transaction monitor
+                  </span>
+
+                  <h2>
+                    {transactionState === "idle" &&
+                      "Ready"}
+
+                    {transactionState === "pending" &&
+                      "Processing"}
+
+                    {transactionState === "success" &&
+                      "Confirmed"}
+
+                    {transactionState === "failed" &&
+                      "Failed"}
+                  </h2>
+                </div>
+
+                <span className="transaction-symbol">
+                  {transactionState === "idle" && "○"}
+                  {transactionState === "pending" && "↻"}
+                  {transactionState === "success" && "✓"}
+                  {transactionState === "failed" && "!"}
+                </span>
+              </div>
+
+              <p>{transactionMessage}</p>
+
+              <div className="transaction-progress">
+                <span
+                  className={
+                    transactionState !== "idle"
+                      ? "complete"
+                      : ""
+                  }
+                />
+
+                <span
+                  className={
+                    transactionState === "success"
+                      ? "complete"
+                      : ""
+                  }
+                />
+
+                <span
+                  className={
+                    transactionState === "success"
+                      ? "complete"
+                      : ""
+                  }
+                />
+              </div>
+
+              {transactionHash && (
+                <div className="transaction-hash">
+                  <small>Transaction hash</small>
+
+                  <code>
+                    {shortenAddress(
+                      transactionHash,
+                      12,
+                      10,
+                    )}
+                  </code>
+
+                  <a
+                    href={`${TRANSACTION_EXPLORER_URL}${transactionHash}`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    View on Stellar Expert ↗
+                  </a>
+                </div>
+              )}
+            </article>
+
+            <article
+              id="runtime"
+              className="panel runtime-panel"
+            >
+              <div className="panel-heading compact">
+                <div>
+                  <span className="eyebrow">
+                    Contract runtime
+                  </span>
+
+                  <h2>Testnet deployment</h2>
+                </div>
+
+                <span
+                  className={`runtime-status ${
+                    CONTRACTS_CONFIGURED
+                      ? "online"
+                      : "waiting"
+                  }`}
+                >
+                  {CONTRACTS_CONFIGURED
+                    ? "Configured"
+                    : "Pending"}
+                </span>
+              </div>
+
+              <div className="contract-list">
+                <div className="contract-item">
+                  <span>01</span>
+
+                  <div>
+                    <strong>
+                      Client Kudos Registry
+                    </strong>
+
+                    <code>
+                      {CLIENT_KUDOS_CONTRACT_ID
+                        ? shortenAddress(
+                            CLIENT_KUDOS_CONTRACT_ID,
+                            10,
+                            8,
+                          )
+                        : "Not deployed"}
+                    </code>
+                  </div>
+
+                  {CLIENT_KUDOS_CONTRACT_ID && (
+                    <a
+                      href={`${CONTRACT_EXPLORER_URL}${CLIENT_KUDOS_CONTRACT_ID}`}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      ↗
+                    </a>
+                  )}
+                </div>
+
+                <div className="contract-item">
+                  <span>02</span>
+
+                  <div>
+                    <strong>
+                      Kudos Badge
+                    </strong>
+
+                    <code>
+                      {KUDOS_BADGE_CONTRACT_ID
+                        ? shortenAddress(
+                            KUDOS_BADGE_CONTRACT_ID,
+                            10,
+                            8,
+                          )
+                        : "Not deployed"}
+                    </code>
+                  </div>
+
+                  {KUDOS_BADGE_CONTRACT_ID && (
+                    <a
+                      href={`${CONTRACT_EXPLORER_URL}${KUDOS_BADGE_CONTRACT_ID}`}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      ↗
+                    </a>
+                  )}
+                </div>
+              </div>
+            </article>
+          </aside>
+        </section>
+
+        <section
+          id="reputation"
+          className="reputation-grid"
+        >
+          <article className="panel lookup-panel">
+            <div className="panel-heading">
+              <div>
+                <span className="eyebrow">
+                  Contract read
+                </span>
+
+                <h2>Freelancer reputation</h2>
+
+                <p>
+                  Read registry statistics and badge
+                  data directly from both contracts.
+                </p>
+              </div>
+
+              <span className="step-chip">
+                Read
+              </span>
+            </div>
+
+            <div className="lookup-control">
+              <input
+                type="text"
+                value={lookupAddress}
+                onChange={(event) => {
+                  setLookupAddress(
+                    event.target.value,
+                  );
+                }}
+                placeholder="Enter freelancer G address"
+              />
+
+              <button
+                className="button button-secondary"
+                type="button"
+                disabled={
+                  lookupBusy ||
+                  !walletAddress ||
+                  !CONTRACTS_CONFIGURED
+                }
+                onClick={() => {
+                  void handleLookup();
+                }}
+              >
+                {lookupBusy
+                  ? "Loading..."
+                  : "Load profile"}
+              </button>
+            </div>
+
+            <div className="profile-results">
+              <div className="profile-card">
+                <small>Badge level</small>
+
+                <strong>
+                  {badgeProfile?.level ?? "—"}
+                </strong>
+
+                <p>
+                  Updated by the Kudos Badge contract
+                </p>
+              </div>
+
+              <div className="profile-card">
+                <small>Total kudos</small>
+
+                <strong>
+                  {freelancerStats?.totalKudos ??
+                    badgeProfile?.totalKudos ??
+                    "—"}
+                </strong>
+
+                <p>Published client references</p>
+              </div>
+
+              <div className="profile-card">
+                <small>Average rating</small>
+
+                <strong>
+                  {freelancerStats?.averageRating ??
+                    badgeProfile?.averageRating ??
+                    "—"}
+                </strong>
+
+                <p>Calculated from contract storage</p>
+              </div>
+
+              <div className="profile-card">
+                <small>Verified records</small>
+
+                <strong>
+                  {freelancerStats?.verifiedKudos ??
+                    "—"}
+                </strong>
+
+                <p>Confirmed by registry admin</p>
+              </div>
+            </div>
+          </article>
+
+          <article className="panel activity-panel">
+            <div className="panel-heading compact">
+              <div>
+                <span className="eyebrow">
+                  Live session
+                </span>
+
+                <h2>Activity feed</h2>
+              </div>
+
+              <span className="activity-count">
+                {activities.length}
+              </span>
+            </div>
+
+            {activities.length === 0 ? (
+              <div className="empty-state">
+                <span>◎</span>
+                <strong>No activity yet</strong>
+                <p>
+                  Wallet and contract actions will
+                  appear here.
+                </p>
+              </div>
+            ) : (
+              <div className="activity-list">
+                {activities.map((activity) => (
+                  <div
+                    className="activity-item"
+                    key={activity.id}
+                  >
+                    <span
+                      className={`activity-dot ${activity.status}`}
+                    />
+
+                    <div>
+                      <strong>
+                        {activity.title}
+                      </strong>
+
+                      <p>{activity.detail}</p>
+
+                      {activity.hash && (
+                        <a
+                          href={`${TRANSACTION_EXPLORER_URL}${activity.hash}`}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          View transaction ↗
+                        </a>
+                      )}
+                    </div>
+
+                    <time>{activity.time}</time>
+                  </div>
+                ))}
+              </div>
+            )}
+          </article>
+        </section>
+      </main>
+
+      <footer>
+        <div>
+          <strong>Client Kudos</strong>
+          <p>
+            Portable freelancer reputation powered by
+            Soroban smart contracts.
+          </p>
         </div>
-      </section>
-    </main>
+
+        <div>
+          <span>
+            {NETWORK_NAME}
+          </span>
+
+          <span>
+            Built with Stellar
+          </span>
+        </div>
+      </footer>
+    </div>
   );
 }
-
-export default App;
