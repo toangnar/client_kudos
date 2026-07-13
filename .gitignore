@@ -1,11 +1,36 @@
-﻿node_modules/
+# Rust and Soroban build output
+target/
+**/target/
+contracts/**/test_snapshots/
+
+# Node.js dependencies and frontend build output
+node_modules/
+**/node_modules/
 dist/
+**/dist/
 .vite/
+**/.vite/
+coverage/
+**/coverage/
+
+# Environment files
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
+
+# Stellar local data
+.stellar/
+
+# Deployment and verification temporary files
+deploy-output.txt
+deploy-stdout.tmp
+deploy-stderr.tmp
+version-check.txt
+
+# Local backup files
+*.bak
+*.tmp
+
+# Operating system files
 .DS_Store
 Thumbs.db
-.vscode/
-.idea/
-*.bak
