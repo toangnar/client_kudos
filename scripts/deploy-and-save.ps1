@@ -15,6 +15,9 @@ Set-Location $RootPath
 
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
+[Console]::OutputEncoding = $Utf8NoBom
+$OutputEncoding = $Utf8NoBom
+
 $DeployLogPath = Join-Path `
     $RootPath `
     "deploy-output.txt"
@@ -24,6 +27,22 @@ $DeployLogPath = Join-Path `
     "",
     $Utf8NoBom
 )
+
+function Append-DeploymentLog {
+    param(
+        [string[]]$Lines
+    )
+
+    $LogText = (
+        $Lines -join [Environment]::NewLine
+    ) + [Environment]::NewLine
+
+    [System.IO.File]::AppendAllText(
+        $DeployLogPath,
+        $LogText,
+        $Utf8NoBom
+    )
+}
 
 function Invoke-StellarCommand {
     param(
@@ -63,23 +82,29 @@ function Invoke-StellarCommand {
         -RedirectStandardOutput $StdoutPath `
         -RedirectStandardError $StderrPath
 
-    $OutputLines = @()
+    [string[]]$OutputLines = @()
 
     if (Test-Path -LiteralPath $StdoutPath) {
-        $OutputLines += Get-Content `
-            -LiteralPath $StdoutPath
+        $OutputLines += @(
+            Get-Content `
+                -LiteralPath $StdoutPath `
+                -Encoding UTF8
+        )
     }
 
     if (Test-Path -LiteralPath $StderrPath) {
-        $OutputLines += Get-Content `
-            -LiteralPath $StderrPath
+        $OutputLines += @(
+            Get-Content `
+                -LiteralPath $StderrPath `
+                -Encoding UTF8
+        )
     }
 
     foreach ($Line in $OutputLines) {
         Write-Host $Line
     }
 
-    $LogLines = @(
+    [string[]]$LogLines = @(
         "",
         "===== $Label =====",
         "Command: stellar $($Arguments -join ' ')",
@@ -88,11 +113,8 @@ function Invoke-StellarCommand {
 
     $LogLines += $OutputLines
 
-    [System.IO.File]::AppendAllLines(
-        $DeployLogPath,
-        $LogLines,
-        $Utf8NoBom
-    )
+    Append-DeploymentLog `
+        -Lines $LogLines
 
     Remove-Item `
         $StdoutPath `
@@ -114,6 +136,7 @@ function Invoke-StellarCommand {
 function Get-AddressFromOutput {
     param(
         [string[]]$Output,
+        [ValidateSet("account", "contract")]
         [string]$AddressType
     )
 
@@ -164,11 +187,13 @@ function Deploy-ContractWithRetry {
                 -AddressType "contract"
         }
         catch {
+            Write-Host ""
+            Write-Host $_.Exception.Message -ForegroundColor Yellow
+
             if ($Attempt -eq 3) {
                 throw
             }
 
-            Write-Host ""
             Write-Host `
                 "$ContractName deploy did not complete. Waiting 20 seconds before retry." `
                 -ForegroundColor Yellow
@@ -196,11 +221,13 @@ function Invoke-ContractWithRetry {
             return
         }
         catch {
+            Write-Host ""
+            Write-Host $_.Exception.Message -ForegroundColor Yellow
+
             if ($Attempt -eq 3) {
                 throw
             }
 
-            Write-Host ""
             Write-Host `
                 "$Label did not complete. Waiting 15 seconds before retry." `
                 -ForegroundColor Yellow
@@ -539,34 +566,37 @@ Generated on $(Get-Date -Format "yyyy-MM-dd HH:mm:ss").
         Join-Path $RootPath "frontend"
     )
 
-    Write-Host ""
-    Write-Host "===== FRONTEND TYPE CHECK =====" -ForegroundColor Cyan
+    try {
+        Write-Host ""
+        Write-Host "===== FRONTEND TYPE CHECK =====" -ForegroundColor Cyan
 
-    & npm run type-check
+        & npm run type-check
 
-    if ($LASTEXITCODE -ne 0) {
-        throw "Frontend type-check failed after deployment."
+        if ($LASTEXITCODE -ne 0) {
+            throw "Frontend type-check failed after deployment."
+        }
+
+        Write-Host ""
+        Write-Host "===== FRONTEND TESTS =====" -ForegroundColor Cyan
+
+        & npm test
+
+        if ($LASTEXITCODE -ne 0) {
+            throw "Frontend tests failed after deployment."
+        }
+
+        Write-Host ""
+        Write-Host "===== FRONTEND BUILD =====" -ForegroundColor Cyan
+
+        & npm run build
+
+        if ($LASTEXITCODE -ne 0) {
+            throw "Frontend build failed after deployment."
+        }
     }
-
-    Write-Host ""
-    Write-Host "===== FRONTEND TESTS =====" -ForegroundColor Cyan
-
-    & npm test
-
-    if ($LASTEXITCODE -ne 0) {
-        throw "Frontend tests failed after deployment."
+    finally {
+        Pop-Location
     }
-
-    Write-Host ""
-    Write-Host "===== FRONTEND BUILD =====" -ForegroundColor Cyan
-
-    & npm run build
-
-    if ($LASTEXITCODE -ne 0) {
-        throw "Frontend build failed after deployment."
-    }
-
-    Pop-Location
 
     Write-Host ""
     Write-Host "==============================================" -ForegroundColor Green
@@ -596,11 +626,7 @@ Generated on $(Get-Date -Format "yyyy-MM-dd HH:mm:ss").
     git status
 }
 catch {
-    if (
-        (Get-Location).Path -ne $RootPath
-    ) {
-        Set-Location $RootPath
-    }
+    Set-Location $RootPath
 
     Write-Host ""
     Write-Host "==============================================" -ForegroundColor Red
@@ -615,5 +641,7 @@ catch {
     Write-Host $DeployLogPath
 
     Write-Host ""
-    Write-Host "No deployment files should be committed until this passes." -ForegroundColor Yellow
+    Write-Host `
+        "No deployment files should be committed until this passes." `
+        -ForegroundColor Yellow
 }
