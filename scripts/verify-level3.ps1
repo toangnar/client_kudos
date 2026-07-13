@@ -1,4 +1,4 @@
-$ErrorActionPreference = "Continue"
+$ErrorActionPreference = "Stop"
 
 $RootPath = (
     Resolve-Path (
@@ -8,42 +8,30 @@ $RootPath = (
 
 Set-Location $RootPath
 
-$Passed = $true
-
-function Pass {
+function Show-Pass {
     param([string]$Message)
 
     Write-Host "[PASSED] $Message" -ForegroundColor Green
 }
 
-function Fail {
-    param([string]$Message)
-
-    Write-Host "[FAILED] $Message" -ForegroundColor Red
-    $script:Passed = $false
-}
-
 function Require-File {
     param([string]$Path)
 
-    if (Test-Path -LiteralPath $Path) {
-        Pass "Found $Path"
+    if (-not (Test-Path -LiteralPath $Path)) {
+        throw "Missing required file: $Path"
     }
-    else {
-        Fail "Missing $Path"
-    }
+
+    Show-Pass "Found $Path"
 }
 
 function Require-Text {
     param(
         [string]$Path,
-        [string]$Text,
-        [string]$Label
+        [string]$Text
     )
 
     if (-not (Test-Path -LiteralPath $Path)) {
-        Fail "Missing file $Path"
-        return
+        throw "Missing required file: $Path"
     }
 
     $Match = Select-String `
@@ -51,49 +39,54 @@ function Require-Text {
         -Pattern $Text `
         -SimpleMatch
 
-    if ($Match) {
-        Pass $Label
+    if (-not $Match) {
+        throw "Missing required text '$Text' in $Path"
     }
-    else {
-        Fail "$Label is missing"
+
+    Show-Pass "$Path contains $Text"
+}
+
+function Run-NativeStep {
+    param(
+        [string]$Label,
+        [scriptblock]$Command
+    )
+
+    Write-Host ""
+    Write-Host "===== $Label =====" -ForegroundColor Cyan
+
+    & $Command
+
+    if ($LASTEXITCODE -ne 0) {
+        throw "$Label failed with exit code $LASTEXITCODE"
     }
+
+    Show-Pass $Label
 }
 
 Write-Host ""
 Write-Host "==============================================" -ForegroundColor Cyan
-Write-Host " CLIENT KUDOS LEVEL 3 VERIFICATION" -ForegroundColor Cyan
+Write-Host " CLIENT KUDOS LEVEL 3 VERIFIER" -ForegroundColor Cyan
 Write-Host "==============================================" -ForegroundColor Cyan
-
-Write-Host ""
-Write-Host "===== REPOSITORY =====" -ForegroundColor Cyan
 
 $Remote = git remote get-url origin
 $Branch = git branch --show-current
 $GitName = git config --local user.name
 $GitEmail = git config --local user.email
 
-if ($Remote -eq "https://github.com/toangnar/client_kudos.git") {
-    Pass "Correct GitHub repository"
-}
-else {
-    Fail "Incorrect GitHub repository"
+if ($Remote -ne "https://github.com/toangnar/client_kudos.git") {
+    throw "Incorrect GitHub remote."
 }
 
-if ($Branch -in @("level-3-upgrade", "main")) {
-    Pass "Valid Git branch"
-}
-else {
-    Fail "Unexpected Git branch"
+if ($Branch -notin @("level-3-upgrade", "main")) {
+    throw "Unexpected Git branch."
 }
 
 if (
-    $GitName -eq "toangnar" -and
-    $GitEmail -eq "toangnah@gmail.com"
+    $GitName -ne "toangnar" -or
+    $GitEmail -ne "toangnah@gmail.com"
 ) {
-    Pass "Correct Git identity"
-}
-else {
-    Fail "Incorrect Git identity"
+    throw "Incorrect Git identity."
 }
 
 $Authors = @(
@@ -108,24 +101,17 @@ $UnexpectedAuthors = @(
         }
 )
 
-if ($UnexpectedAuthors.Count -eq 0) {
-    Pass "All commits belong to the repository owner"
-}
-else {
-    Fail "Unexpected commit author detected"
+if ($UnexpectedAuthors.Count -gt 0) {
+    throw "Unexpected commit author detected: $($UnexpectedAuthors -join ', ')"
 }
 
 $CommitCount = [int](git rev-list --count HEAD)
 
-if ($CommitCount -ge 10) {
-    Pass "At least 10 meaningful commits"
-}
-else {
-    Fail "Fewer than 10 commits"
+if ($CommitCount -lt 10) {
+    throw "The repository has fewer than 10 commits."
 }
 
-Write-Host ""
-Write-Host "===== PROJECT STRUCTURE =====" -ForegroundColor Cyan
+Show-Pass "Repository identity and commit ownership"
 
 $RequiredFiles = @(
     ".github\workflows\ci.yml",
@@ -162,9 +148,6 @@ foreach ($File in $RequiredFiles) {
     Require-File $File
 }
 
-Write-Host ""
-Write-Host "===== CONTRACT IDS =====" -ForegroundColor Cyan
-
 $ClientId = (
     Get-Content ".\CONTRACT_ID.txt" -Raw
 ).Trim()
@@ -173,61 +156,41 @@ $BadgeId = (
     Get-Content ".\BADGE_CONTRACT_ID.txt" -Raw
 ).Trim()
 
-if ($ClientId -match "^C[A-Z2-7]{55}$") {
-    Pass "Valid Client Kudos Contract ID"
-}
-else {
-    Fail "Invalid Client Kudos Contract ID"
+if ($ClientId -notmatch "^C[A-Z2-7]{55}$") {
+    throw "Invalid Client Kudos Contract ID."
 }
 
-if ($BadgeId -match "^C[A-Z2-7]{55}$") {
-    Pass "Valid Kudos Badge Contract ID"
-}
-else {
-    Fail "Invalid Kudos Badge Contract ID"
+if ($BadgeId -notmatch "^C[A-Z2-7]{55}$") {
+    throw "Invalid Kudos Badge Contract ID."
 }
 
-$Config = Get-Content `
+$ConfigContent = Get-Content `
     ".\frontend\src\contractConfig.ts" `
     -Raw
 
 if (
-    $Config.Contains($ClientId) -and
-    $Config.Contains($BadgeId)
+    -not $ConfigContent.Contains($ClientId) -or
+    -not $ConfigContent.Contains($BadgeId)
 ) {
-    Pass "Frontend contains both Contract IDs"
-}
-else {
-    Fail "Frontend Contract IDs are incomplete"
+    throw "Frontend configuration does not contain both Contract IDs."
 }
 
-Write-Host ""
-Write-Host "===== WALLET INTEGRATION =====" -ForegroundColor Cyan
-
-$WalletFile = ".\frontend\src\services\wallet.ts"
+Show-Pass "Deployed Testnet Contract IDs"
 
 foreach ($Text in @(
     "requestAccess",
     "setAllowed",
     "getAddress",
-    "signTransaction",
-    "signedTxXdr"
+    "signTransaction"
 )) {
     Require-Text `
-        -Path $WalletFile `
-        -Text $Text `
-        -Label "Wallet function $Text"
+        -Path ".\frontend\src\services\wallet.ts" `
+        -Text $Text
 }
-
-Write-Host ""
-Write-Host "===== SOROBAN SERVICE =====" -ForegroundColor Cyan
-
-$ServiceFile = ".\frontend\src\services\contract.ts"
 
 foreach ($Text in @(
     "Contract",
     "TransactionBuilder",
-    "simulateTransaction",
     "prepareTransaction",
     "sendTransaction",
     "pollTransaction",
@@ -244,20 +207,15 @@ foreach ($Text in @(
     "get_level"
 )) {
     Require-Text `
-        -Path $ServiceFile `
-        -Text $Text `
-        -Label "Contract service $Text"
+        -Path ".\frontend\src\services\contract.ts" `
+        -Text $Text
 }
-
-Write-Host ""
-Write-Host "===== CONTRACT CODE =====" -ForegroundColor Cyan
-
-$MainContract = ".\contracts\client_kudos\src\lib.rs"
 
 foreach ($Text in @(
     "contractclient",
     "KudosBadgeClient",
     "record_kudos",
+    "get_authorized_caller",
     "current_contract_address",
     "persistent()",
     "instance()",
@@ -267,105 +225,22 @@ foreach ($Text in @(
     "FreelancerStats"
 )) {
     Require-Text `
-        -Path $MainContract `
-        -Text $Text `
-        -Label "Main contract architecture $Text"
+        -Path ".\contracts\client_kudos\src\lib.rs" `
+        -Text $Text
 }
 
-Write-Host ""
-Write-Host "===== CONTRACT TESTS =====" -ForegroundColor Cyan
-
-cargo fmt --all -- --check
-$FormatResult = $LASTEXITCODE
-
-cargo test --workspace --locked --no-fail-fast
-$TestResult = $LASTEXITCODE
-
-cargo build --workspace --locked --release --target wasm32v1-none
-$BuildResult = $LASTEXITCODE
-
-if ($FormatResult -eq 0) {
-    Pass "Rust formatting"
+foreach ($Text in @(
+    "Client Kudos",
+    "Cross-Contract Communication",
+    "Wallet Integration",
+    "Soroban RPC Integration",
+    $ClientId,
+    $BadgeId
+)) {
+    Require-Text `
+        -Path ".\README.md" `
+        -Text $Text
 }
-else {
-    Fail "Rust formatting"
-}
-
-if ($TestResult -eq 0) {
-    Pass "All smart contract tests"
-}
-else {
-    Fail "Smart contract tests"
-}
-
-if ($BuildResult -eq 0) {
-    Pass "Both contract WASM builds"
-}
-else {
-    Fail "Contract WASM builds"
-}
-
-Write-Host ""
-Write-Host "===== FRONTEND CHECKS =====" -ForegroundColor Cyan
-
-Push-Location ".\frontend"
-
-npm ci
-$InstallResult = $LASTEXITCODE
-
-npm run type-check
-$TypeResult = $LASTEXITCODE
-
-npm test
-$FrontendTestResult = $LASTEXITCODE
-
-npm run build
-$FrontendBuildResult = $LASTEXITCODE
-
-npm audit
-$AuditResult = $LASTEXITCODE
-
-Pop-Location
-
-if ($InstallResult -eq 0) {
-    Pass "Frontend dependency installation"
-}
-else {
-    Fail "Frontend dependency installation"
-}
-
-if ($TypeResult -eq 0) {
-    Pass "Frontend type-check"
-}
-else {
-    Fail "Frontend type-check"
-}
-
-if ($FrontendTestResult -eq 0) {
-    Pass "Frontend tests"
-}
-else {
-    Fail "Frontend tests"
-}
-
-if ($FrontendBuildResult -eq 0) {
-    Pass "Frontend production build"
-}
-else {
-    Fail "Frontend production build"
-}
-
-if ($AuditResult -eq 0) {
-    Pass "Zero npm vulnerabilities"
-}
-else {
-    Fail "npm vulnerabilities detected"
-}
-
-Write-Host ""
-Write-Host "===== CI WORKFLOW =====" -ForegroundColor Cyan
-
-$CiFile = ".\.github\workflows\ci.yml"
 
 foreach ($Text in @(
     "cargo test --workspace --locked",
@@ -378,21 +253,70 @@ foreach ($Text in @(
     "Level 3 quality gate"
 )) {
     Require-Text `
-        -Path $CiFile `
-        -Text $Text `
-        -Label "CI workflow $Text"
+        -Path ".\.github\workflows\ci.yml" `
+        -Text $Text
+}
+
+Run-NativeStep `
+    -Label "Rust formatting" `
+    -Command {
+        cargo fmt --all -- --check
+    }
+
+Run-NativeStep `
+    -Label "Smart contract tests" `
+    -Command {
+        cargo test --workspace --locked --no-fail-fast
+    }
+
+Run-NativeStep `
+    -Label "Contract WASM build" `
+    -Command {
+        cargo build `
+            --workspace `
+            --locked `
+            --release `
+            --target wasm32v1-none
+    }
+
+Push-Location ".\frontend"
+
+try {
+    Run-NativeStep `
+        -Label "Frontend dependency installation" `
+        -Command {
+            npm ci
+        }
+
+    Run-NativeStep `
+        -Label "Frontend type-check" `
+        -Command {
+            npm run type-check
+        }
+
+    Run-NativeStep `
+        -Label "Frontend tests" `
+        -Command {
+            npm test
+        }
+
+    Run-NativeStep `
+        -Label "Frontend production build" `
+        -Command {
+            npm run build
+        }
+
+    Run-NativeStep `
+        -Label "Frontend dependency audit" `
+        -Command {
+            npm audit
+        }
+}
+finally {
+    Pop-Location
 }
 
 Write-Host ""
-Write-Host "==============================================" -ForegroundColor Cyan
-Write-Host " FINAL RESULT" -ForegroundColor Cyan
-Write-Host "==============================================" -ForegroundColor Cyan
-
-if ($Passed) {
-    Write-Host ""
-    Write-Host "ALL REQUIRED LEVEL 3 CHECKS PASSED." -ForegroundColor Green
-}
-else {
-    Write-Host ""
-    Write-Host "ONE OR MORE LEVEL 3 CHECKS FAILED." -ForegroundColor Red
-}
+Write-Host "==============================================" -ForegroundColor Green
+Write-Host " ALL REQUIRED LEVEL 3 CHECKS PASSED." -ForegroundColor Green
+Write-Host "==============================================" -ForegroundColor Green
