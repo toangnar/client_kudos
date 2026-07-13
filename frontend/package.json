@@ -1,25 +1,26 @@
 {
   "name": "client_kudos",
   "private": true,
-  "version": "1.0.0",
+  "version": "3.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "type-check": "tsc -b --pretty false",
     "build": "tsc -b && vite build",
     "preview": "vite preview"
   },
   "dependencies": {
-    "@stellar/freighter-api": "latest",
-    "@stellar/stellar-sdk": "latest",
-    "react": "latest",
-    "react-dom": "latest"
+    "@stellar/freighter-api": "6.0.1",
+    "@stellar/stellar-sdk": "16.0.1",
+    "react": "19.2.7",
+    "react-dom": "19.2.7"
   },
   "devDependencies": {
-    "@types/node": "latest",
-    "@types/react": "latest",
-    "@types/react-dom": "latest",
-    "@vitejs/plugin-react": "latest",
-    "typescript": "latest",
-    "vite": "latest"
+    "@types/node": "24.13.2",
+    "@types/react": "19.2.17",
+    "@types/react-dom": "19.2.3",
+    "@vitejs/plugin-react": "6.0.3",
+    "typescript": "6.0.3",
+    "vite": "8.1.0"
   }
 }
