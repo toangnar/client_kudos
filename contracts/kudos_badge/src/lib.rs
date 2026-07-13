@@ -1,7 +1,7 @@
 #![no_std]
 
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, symbol_short, Address, Env,
+    contract, contracterror, contractevent, contractimpl, contracttype, Address, Env,
 };
 
 #[contracttype]
@@ -22,6 +22,20 @@ pub struct BadgeProfile {
     pub average_rating_x100: u32,
     pub level: BadgeLevel,
     pub updated_at: u64,
+}
+
+#[contractevent(topics = ["badge", "init"])]
+pub struct BadgeInitialized {
+    pub admin: Address,
+    pub authorized_caller: Address,
+}
+
+#[contractevent(topics = ["badge", "record"])]
+pub struct KudosRecorded {
+    pub freelancer: Address,
+    pub total_kudos: u32,
+    pub average_rating_x100: u32,
+    pub level: BadgeLevel,
 }
 
 #[contracttype]
@@ -87,10 +101,11 @@ impl KudosBadge {
             .instance()
             .set(&DataKey::AuthorizedCaller, &authorized_caller);
 
-        env.events().publish(
-            (symbol_short!("badge"), symbol_short!("init")),
-            (admin, authorized_caller),
-        );
+        BadgeInitialized {
+            admin,
+            authorized_caller,
+        }
+        .publish(&env);
 
         Ok(())
     }
@@ -152,15 +167,13 @@ impl KudosBadge {
 
         env.storage().persistent().set(&profile_key, &profile);
 
-        env.events().publish(
-            (symbol_short!("badge"), symbol_short!("record")),
-            (
-                freelancer,
-                profile.total_kudos,
-                profile.average_rating_x100,
-                profile.level.clone(),
-            ),
-        );
+        KudosRecorded {
+            freelancer,
+            total_kudos: profile.total_kudos,
+            average_rating_x100: profile.average_rating_x100,
+            level: profile.level.clone(),
+        }
+        .publish(&env);
 
         Ok(profile)
     }
