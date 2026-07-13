@@ -1,9 +1,8 @@
-# Rust and Soroban build output
+# Rust
 target/
 **/target/
-contracts/**/test_snapshots/
 
-# Node.js dependencies and frontend build output
+# Node and frontend builds
 node_modules/
 **/node_modules/
 dist/
@@ -17,20 +16,43 @@ coverage/
 .env
 .env.*
 !.env.example
+frontend/.env
+frontend/.env.*
 
-# Stellar local data
+# Stellar local configuration
 .stellar/
 
-# Deployment and verification temporary files
+# Deployment temporary output
 deploy-output.txt
-deploy-stdout.tmp
-deploy-stderr.tmp
-version-check.txt
+deployment-output.txt
+deploy-temp.txt
 
-# Local backup files
-*.bak
+# Logs and temporary files
+*.log
 *.tmp
+*.temp
+*.bak
+*.backup
+*.old
+*.orig
+*.swp
+*.swo
+
+# Editor files
+.vscode/
+.idea/
 
 # Operating system files
 .DS_Store
 Thumbs.db
+desktop.ini
+
+# Test caches
+.nyc_output/
+.cache/
+
+# Package manager debug files
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
