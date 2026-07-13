@@ -1,8 +1,11 @@
-# Rust
+# Rust build artifacts
 target/
 **/target/
 
-# Node and frontend builds
+# Soroban generated test snapshots
+**/test_snapshots/
+
+# Node dependencies and frontend builds
 node_modules/
 **/node_modules/
 dist/
@@ -12,23 +15,37 @@ dist/
 coverage/
 **/coverage/
 
+# Test and application caches
+.cache/
+**/.cache/
+.nyc_output/
+**/.nyc_output/
+
 # Environment files
 .env
 .env.*
 !.env.example
 frontend/.env
 frontend/.env.*
+!frontend/.env.example
 
 # Stellar local configuration
 .stellar/
+**/.stellar/
 
 # Deployment temporary output
 deploy-output.txt
 deployment-output.txt
 deploy-temp.txt
 
-# Logs and temporary files
+# Logs
 *.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Temporary and backup files
 *.tmp
 *.temp
 *.bak
@@ -38,7 +55,7 @@ deploy-temp.txt
 *.swp
 *.swo
 
-# Editor files
+# Editors
 .vscode/
 .idea/
 
@@ -46,13 +63,3 @@ deploy-temp.txt
 .DS_Store
 Thumbs.db
 desktop.ini
-
-# Test caches
-.nyc_output/
-.cache/
-
-# Package manager debug files
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-pnpm-debug.log*
